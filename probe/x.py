@@ -29,6 +29,14 @@ def pick_token(key: str, secret_token: str, path: str = STATE_FILE):
     return secret_token, "secret"
 
 
+def key_works(key: str) -> bool:
+    """True if the state key can encrypt and decrypt a test value."""
+    try:
+        return state.decrypt(key, state.encrypt(key, "probe")) == "probe"
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def main() -> int:
     env = os.environ
     cid, csec, key = env.get("X_CLIENT_ID", ""), env.get("X_CLIENT_SECRET", ""), env.get("X_STATE_KEY", "")
@@ -42,24 +50,38 @@ def main() -> int:
         rows.append({"check": check, "status": "pass" if ok else "fail", "evidence": evidence})
 
     latest = None
-    try:
-        token, source = pick_token(key, secret_token)
-        mask(token)
-        record("pick token", True, f"using {source}")
-    except Exception as e:  # noqa: BLE001
-        record("pick token", False, type(e).__name__ + ": " + str(e))
-        token = source = None
+    token = source = None
+    if not key_works(key):
+        # Refreshing kills the old token; with no usable key the new one could not be saved.
+        record("state key", False, "X_STATE_KEY missing or unusable")
+    else:
+        try:
+            token, source = pick_token(key, secret_token)
+            mask(token)
+            record("pick token", True, f"using {source}")
+        except Exception as e:  # noqa: BLE001
+            record("pick token", False, type(e).__name__ + ": " + str(e))
 
     access = None
     if token:
         for n in (1, 2):
             try:
-                tokens = xapi.refresh(cid, csec, token)
+                try:
+                    tokens = xapi.refresh(cid, csec, token)
+                except Exception as e:  # noqa: BLE001
+                    # Stale cache (e.g. owner re-authorized): retry once with the secret.
+                    if n == 1 and source == "cache" and secret_token and secret_token != token:
+                        record("refresh 1 (cache)", False, type(e).__name__ + "; retrying with secret")
+                        source = "secret"
+                        token = secret_token
+                        tokens = xapi.refresh(cid, csec, token)
+                    else:
+                        raise
                 mask(tokens["access_token"])
                 mask(tokens["refresh_token"])
                 token = latest = tokens["refresh_token"]
                 access = tokens["access_token"]
-                record(f"refresh {n}", True, "new access and refresh token received")
+                record(f"refresh {n}", True, f"new access and refresh token received (source: {source})")
             except urllib.error.HTTPError as e:
                 record(f"refresh {n}", False, f"HTTP {e.code}")
                 break
