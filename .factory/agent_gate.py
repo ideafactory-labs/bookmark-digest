@@ -5,7 +5,9 @@ Runs as the first job of a project's agent.yml, from the project's .factory/. On
 owner (approver) and the factory bot named in .factory/agent.json can start a run, and
 only through these doors:
   - the `agent:build` label is added to an issue (the factory adds it to the build issue);
-  - a comment containing "@claude" on an issue or pull request;
+  - a comment containing "@claude" on an issue, or on a pull request written by the
+    agent (`claude[bot]`) or the owner. The agent runs tests on a pull request's code,
+    so a stranger's pull request must never start it;
   - workflow_dispatch with an issue number (GitHub already requires write access).
 
 Every event value arrives through environment variables, never interpolated into a
@@ -20,9 +22,11 @@ import re
 import sys
 
 TRIGGER = "@claude"
+AGENT = "claude[bot]"
 
 
-def decide(cfg: dict, event: str, actor: str, label: str, body: str, issue: str) -> tuple[bool, str]:
+def decide(cfg: dict, event: str, actor: str, label: str, body: str, issue: str,
+           is_pr: bool = False, pr_author: str = "") -> tuple[bool, str]:
     allowed = {cfg["approver"], cfg["factory_bot"]}
     if actor not in allowed:
         return False, f"actor {actor!r} may not start the agent (allowed: {sorted(allowed)})"
@@ -33,9 +37,11 @@ def decide(cfg: dict, event: str, actor: str, label: str, body: str, issue: str)
             return True, f"label {label!r} added by {actor}"
         return False, f"label {label!r} is not {cfg['label']!r}"
     if event == "issue_comment":
-        if TRIGGER in (body or ""):
-            return True, f"{TRIGGER} comment by {actor}"
-        return False, f"comment has no {TRIGGER}"
+        if TRIGGER not in (body or ""):
+            return False, f"comment has no {TRIGGER}"
+        if is_pr and pr_author not in {cfg["approver"], AGENT}:
+            return False, f"pull request by {pr_author!r} is not the agent's or the owner's"
+        return True, f"{TRIGGER} comment by {actor}"
     if event == "workflow_dispatch":
         return True, f"started by hand by {actor}"
     return False, f"event {event!r} never starts the agent"
@@ -46,7 +52,8 @@ def main() -> int:
     cfg = json.loads((here / "agent.json").read_text())
     e = os.environ
     run, why = decide(cfg, e.get("EVENT", ""), e.get("ACTOR", ""), e.get("LABEL", ""),
-                      e.get("BODY", ""), e.get("ISSUE", ""))
+                      e.get("BODY", ""), e.get("ISSUE", ""),
+                      is_pr=e.get("IS_PR", "") == "true", pr_author=e.get("PR_AUTHOR", ""))
     print(("RUN: " if run else "SKIP: ") + why)
     out = e.get("GITHUB_OUTPUT")
     if out:
