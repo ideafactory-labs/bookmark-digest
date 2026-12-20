@@ -88,7 +88,8 @@ jobs:
   think:
     needs: fetch
     runs-on: ubuntu-24.04
-    environment: claude
+    # The same Claude token as the build agent: one place to rotate it.
+    environment: agent
     permissions:
       contents: read
     timeout-minutes: 15
@@ -102,14 +103,14 @@ jobs:
           path: work
       - name: Install Claude Code (no secrets in env)
         run: npm install -g @anthropic-ai/claude-code@2.1.337
-      - name: Check the claude environment's secrets are set
+      - name: Check the agent environment's secrets are set
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           missing=""
           for n in CLAUDE_CODE_OAUTH_TOKEN; do [ -n "${!n}" ] || missing="$missing $n"; done
           if [ -n "$missing" ]; then
-            echo "::error::Missing in environment 'claude':$missing — add them in Settings → Environments → claude (deployment branch: main)."
+            echo "::error::Missing in environment 'agent':$missing — add them in Settings → Environments → agent (deployment branch: main)."
             exit 1
           fi
       - name: Summarize with Claude (Read/Write in ./ only, no Bash, no web)
