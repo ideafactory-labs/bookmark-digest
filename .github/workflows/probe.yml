@@ -8,7 +8,10 @@ permissions:
 
 jobs:
   x:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: x-token
+      cancel-in-progress: false
     environment: x
     timeout-minutes: 10
     steps:
