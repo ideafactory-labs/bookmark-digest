@@ -10,7 +10,9 @@ help: ## Show targets
 # Each target fails loudly until the project defines it: a silent pass would be a
 # gate that checks nothing.
 test: ## Project checks (CI's required gate)
-	@echo "no tests yet — define 'test' in Makefile"; exit 1
+	@python3 .factory/check_workflows.py .github/workflows
+	@python3 -c 'import json; c = json.load(open(".factory/agent.json")); assert {"approver", "factory_bot", "label"} <= set(c), c'
+	@if [ -d tests ]; then python3 -m unittest discover -s tests; else echo "no tests yet"; fi
 
 up: ## Start paid resources (live workflow only)
 	@echo "not defined for this project"; exit 1
