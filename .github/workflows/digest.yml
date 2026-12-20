@@ -113,17 +113,21 @@ jobs:
             echo "::error::Missing in environment 'agent':$missing — add them in Settings → Environments → agent (deployment branch: main)."
             exit 1
           fi
-      - name: Summarize with Claude (Read/Write in ./ only, no Bash, no web)
+      # Claude Code applies Edit rules to every file-writing tool, Write included, so
+      # writes are allowed with Edit(./**), confined to work/. Reads are confined the same
+      # way; no shell, no web.
+      - name: Summarize with Claude (read and write in work/ only, no Bash, no web)
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           cd work
+          set +e
           claude -p "$(cat ../prompts/digest.md)" \
             --max-turns 15 \
-            --allowedTools "Read(./**),Write(./**)" \
-            --disallowedTools "Bash,Edit,WebFetch,WebSearch" \
+            --allowedTools "Read(./**),Edit(./**)" \
+            --disallowedTools "Bash,WebFetch,WebSearch" \
             --output-format json > ../claude-out.json
-          test -s digest.json
+          echo "claude exit code: $?"
       - name: Fail if the token leaked into the output
         if: always()
         env:
@@ -132,6 +136,24 @@ jobs:
           if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && grep -rqF -- "$CLAUDE_CODE_OAUTH_TOKEN" work claude-out.json; then
             echo "::error::token value found in output"
             rm -rf work claude-out.json
+            exit 1
+          fi
+      - name: Report what Claude did, and require digest.json
+        run: |
+          python3 - <<'PY'
+          import json
+          try:
+              r = json.load(open("claude-out.json"))
+          except Exception as e:
+              print(f"claude-out.json unreadable: {type(e).__name__}")
+              r = {}
+          denied = sorted({d.get("tool_name", "?") for d in r.get("permission_denials", [])})
+          print("subtype:", r.get("subtype"), "| is_error:", r.get("is_error"),
+                "| turns:", r.get("num_turns"), "| denied tools:", denied or "none")
+          print("last message (first 400 chars):", str(r.get("result", ""))[:400].replace("\n", " "))
+          PY
+          if [ ! -s work/digest.json ]; then
+            echo "::error::Claude did not write work/digest.json (see the report above)"
             exit 1
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
