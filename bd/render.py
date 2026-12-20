@@ -65,6 +65,16 @@ def clean(text: str) -> str:
     return " ".join(text.split())
 
 
+def safe_url(url):
+    """Return url encoded for use as a markdown link target, or None unless http(s)."""
+    if not isinstance(url, str) or not re.match(r"(?i)https?://", url):
+        return None
+    url = re.sub(r"[\x00-\x1f\x7f]", "", url)
+    for ch in " ()<>\"'":
+        url = url.replace(ch, "%%%02X" % ord(ch))
+    return url
+
+
 def title(digest: dict, today: str) -> str:
     worth = sum(1 for r in digest["items"] if r["verdict"] == "worth")
     return f"Digest — {today}: {len(digest['items'])} stories ({worth} worth it)"
@@ -81,11 +91,14 @@ def render(digest: dict, items_doc: dict) -> str:
             lines += [f"By @{ZWSP}{clean(item['author'])}", ""]
             lines += [f"- {clean(p)}" for p in r["points"]]
             lines += ["", f"**Verdict: {r['verdict']}** — {clean(r['why'])}", ""]
-            links = [f"[the post]({item['url']})"]
-            if item.get("article_url"):
-                links.append(f"[the article]({item['article_url']})")
-            lines.append(" · ".join(links))
-            lines.append("")
+            links = []
+            for label, key in (("the post", "url"), ("the article", "article_url")):
+                u = safe_url(item.get(key))
+                if u:
+                    links.append(f"[{label}]({u})")
+            if links:
+                lines.append(" · ".join(links))
+                lines.append("")
         return "\n".join(lines)
 
     out = ["## Top 3", ""]

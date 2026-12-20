@@ -152,6 +152,29 @@ class RenderTest(unittest.TestCase):
             {"https://x.com/alice/status/11", "https://example.com/post", "https://x.com/bob/status/14"},
         )
 
+    def _items_with(self, **fields):
+        doc = json.loads(json.dumps(ITEMS))
+        doc["items"][0].update(fields)
+        return doc
+
+    def test_non_http_url_dropped(self):
+        doc = self._items_with(url="javascript:alert(1)", article_url="data:text/html,x")
+        out = render.render(good(), doc)
+        self.assertNotIn("javascript:", out)
+        self.assertNotIn("data:", out)
+        self.assertNotIn("[the post]", out.split("### Another")[0])
+
+    def test_url_cannot_break_out_of_link(self):
+        doc = self._items_with(article_url='https://example.com/a)b (c) <d> "e" \'f\' g)[x](https://evil.example')
+        out = render.render(good(), doc)
+        link = next(l for l in out.splitlines() if "[the article](" in l)
+        target = link.split("[the article](", 1)[1].split(")", 1)[0]
+        for ch in " ()<>\"'":
+            self.assertNotIn(ch, target)
+        self.assertTrue(target.startswith("https://example.com/a%29b%20%28c%29"))
+        self.assertTrue(link.endswith(")"))
+        self.assertEqual(link.split("[the article]", 1)[1].count("("), 1)
+
     def test_title_footer_and_top3(self):
         out = render.render(good(), ITEMS)
         self.assertEqual(render.title(good(), "2026-12-20"), "Digest — 2026-12-20: 2 stories (1 worth it)")
