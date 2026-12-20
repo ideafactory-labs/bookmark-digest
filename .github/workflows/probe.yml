@@ -6,12 +6,15 @@ on:
 permissions:
   contents: read
 
+# One X-token refresh at a time, across probe and digest: a second concurrent refresh
+# would kill the rotating token.
+concurrency:
+  group: x-token
+  cancel-in-progress: false
+
 jobs:
   x:
     runs-on: ubuntu-24.04
-    concurrency:
-      group: x-token
-      cancel-in-progress: false
     environment: x
     timeout-minutes: 10
     steps:
