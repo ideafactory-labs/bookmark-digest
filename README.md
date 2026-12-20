@@ -19,4 +19,20 @@ See the idea file. Agents replace this section as the project takes shape.
 | `make verify` | the runtime check from the idea's "How we'll know it works" |
 | `make evidence` | capture proof (logs, screenshots, cost) for the PR |
 
+## X authorization (probe step 1)
+
+One-time, on your laptop (Python 3.9+, stdlib only). The X app must be type "Web App,
+Automated App or Bot" with callback `http://localhost:3000/callback`:
+
+```
+python3 scripts/x_authorize.py path/to/.env
+```
+
+It reads `X_CLIENT_ID` / `X_CLIENT_SECRET` from the `.env` (or asks), opens X's Allow page,
+reads 5 bookmarks as a live test, and writes `X_REFRESH_TOKEN` into that `.env` (mode 600),
+never printing it. Copy it into the GitHub secret `X_REFRESH_TOKEN` in environment `x`.
+The probe (`proposed-workflows/probe.yml`, once moved to `.github/workflows/`) keeps the
+rotating token alive in an encrypted Actions cache (`state/x.enc`, key `X_STATE_KEY`).
+Install the dependency first: `pip install -r requirements.txt`.
+
 Guardrails this repository was born with are listed in [`CLAUDE.md`](CLAUDE.md).
