@@ -1,0 +1,46 @@
+name: probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One X-token refresh at a time, across probe and digest: a second concurrent refresh
+# would kill the rotating token.
+concurrency:
+  group: x-token
+  cancel-in-progress: false
+
+jobs:
+  x:
+    runs-on: ubuntu-24.04
+    environment: x
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore token state
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: state/x.enc
+          key: x-state-none
+          restore-keys: x-state-
+      - name: Set up venv
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+      - name: Probe X
+        env:
+          X_CLIENT_ID: ${{ secrets.X_CLIENT_ID }}
+          X_CLIENT_SECRET: ${{ secrets.X_CLIENT_SECRET }}
+          X_REFRESH_TOKEN: ${{ secrets.X_REFRESH_TOKEN }}
+          X_STATE_KEY: ${{ secrets.X_STATE_KEY }}
+        run: .venv/bin/python -m probe.x
+      - name: Save token state
+        if: always() && hashFiles('state/x.enc') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: state/x.enc
+          key: x-state-${{ github.run_id }}-${{ github.run_attempt }}

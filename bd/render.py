@@ -1,0 +1,128 @@
+"""publish: validate Claude's digest.json and render it as a safe issue body.
+Claude never writes a link: every URL comes from items.json."""
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+VERDICTS = ("skip", "skim", "worth")
+ZWSP = "​"
+LIMITS = {"what": 200, "why": 300, "point": 300}
+
+
+class Invalid(Exception):
+    pass
+
+
+def validate(digest, items_doc: dict) -> dict:
+    """Return digest if it fits the strict schema, else raise Invalid(reason)."""
+    ids = [i["id"] for i in items_doc["items"]]
+    if not isinstance(digest, dict) or set(digest) != {"items", "top3"}:
+        raise Invalid("top level must be an object with exactly: items, top3")
+    rows = digest["items"]
+    if not isinstance(rows, list) or len(rows) > len(ids):
+        raise Invalid("items must be a list no longer than items.json")
+    seen = []
+    for r in rows:
+        if not isinstance(r, dict) or set(r) != {"id", "what", "points", "verdict", "why"}:
+            raise Invalid("each item needs exactly: id, what, points, verdict, why")
+        if r["id"] not in ids:
+            raise Invalid("an item id is not in items.json")
+        if r["id"] in seen:
+            raise Invalid("duplicate item id")
+        seen.append(r["id"])
+        for k, lim in (("what", LIMITS["what"]), ("why", LIMITS["why"])):
+            if not isinstance(r[k], str) or not r[k].strip() or len(r[k]) > lim:
+                raise Invalid(f"item field '{k}' must be a non-empty string of at most {lim} characters")
+        pts = r["points"]
+        if not isinstance(pts, list) or not 2 <= len(pts) <= 4:
+            raise Invalid("item 'points' must be a list of 2 to 4 strings")
+        if any(not isinstance(p, str) or not p.strip() or len(p) > LIMITS["point"] for p in pts):
+            raise Invalid(f"each point must be a non-empty string of at most {LIMITS['point']} characters")
+        if r["verdict"] not in VERDICTS:
+            raise Invalid("verdict must be one of: " + ", ".join(VERDICTS))
+    if set(seen) != set(ids):
+        raise Invalid("digest does not cover every item in items.json")
+    top = digest["top3"]
+    if not isinstance(top, list) or len(top) > 3 or len(set(map(str, top))) != len(top) or any(t not in ids for t in top):
+        raise Invalid("top3 must be up to 3 distinct ids from items.json")
+    return digest
+
+
+def clean(text: str) -> str:
+    """Neutralize anything in Claude's text that could link, embed or ping."""
+    text = re.sub(r"<[^>]*>?", "", text)                      # HTML (also unclosed tags)
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)          # images
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)      # inline links -> text
+    text = re.sub(r"\[([^\]]*)\]\[[^\]]*\]", r"\1", text)     # reference links -> text
+    text = re.sub(r"(?im)^\s*\[[^\]]*\]:.*$", "", text)       # reference definitions
+    text = re.sub(r"(?i)\b(?:https?://|www\.)\S+", "", text)  # bare URLs
+    text = text.replace("[", "(").replace("]", ")")
+    text = text.replace("@", "@" + ZWSP)                       # no pings
+    text = re.sub(r"#(?=\d)", "#" + ZWSP, text)               # no issue references
+    return " ".join(text.split())
+
+
+def title(digest: dict, today: str) -> str:
+    worth = sum(1 for r in digest["items"] if r["verdict"] == "worth")
+    return f"Digest — {today}: {len(digest['items'])} stories ({worth} worth it)"
+
+
+def render(digest: dict, items_doc: dict) -> str:
+    by_id = {i["id"]: i for i in items_doc["items"]}
+    rows = {r["id"]: r for r in digest["items"]}
+
+    def story(i, heading=True):
+        item, r = by_id[i], rows[i]
+        lines = [f"### {clean(r['what'])}" if heading else f"- {clean(r['what'])}"]
+        if heading:
+            lines += [f"By @{ZWSP}{clean(item['author'])}", ""]
+            lines += [f"- {clean(p)}" for p in r["points"]]
+            lines += ["", f"**Verdict: {r['verdict']}** — {clean(r['why'])}", ""]
+            links = [f"[the post]({item['url']})"]
+            if item.get("article_url"):
+                links.append(f"[the article]({item['article_url']})")
+            lines.append(" · ".join(links))
+            lines.append("")
+        return "\n".join(lines)
+
+    out = ["## Top 3", ""]
+    out += [f"{n}. {clean(rows[i]['what'])} — **{rows[i]['verdict']}**" for n, i in enumerate(digest["top3"], 1)]
+    out += ["", "## Stories", ""]
+    out += [story(i["id"]) for i in items_doc["items"]]
+    n = items_doc.get("skipped_videos", 0)
+    out += ["---", f"{n} video bookmark{'s' if n != 1 else ''} skipped (no YouTube or voice yet)."]
+    return "\n".join(out) + "\n"
+
+
+def reject_body(reason: str) -> str:
+    return f"The digest was rejected by the schema check.\n\n**Reason:** {reason}\n\nNothing from the model was published."
+
+
+def _gh(*args, input=None):
+    return subprocess.run(["gh", *args], check=True, text=True, input=input, capture_output=True).stdout
+
+
+def main(items_path="work/items.json", digest_path="work/digest.json", gh=_gh) -> int:
+    with open(items_path) as f:
+        items_doc = json.load(f)
+    today = datetime.date.today().isoformat()
+    try:
+        with open(digest_path) as f:
+            digest = validate(json.load(f), items_doc)
+        t, body = title(digest, today), render(digest, items_doc)
+    except (Invalid, OSError, ValueError) as e:
+        reason = str(e) if isinstance(e, Invalid) else f"digest.json unreadable ({type(e).__name__})"
+        t, body = f"Digest rejected — {today}", reject_body(reason)
+    try:
+        gh("label", "create", "digest", "--description", "Bookmark digest", "--force")
+    except subprocess.CalledProcessError:
+        pass  # label may already exist; issue create below reports real failures
+    print(gh("issue", "create", "--title", t, "--label", "digest", "--body-file", "-", input=body).strip())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:3]))

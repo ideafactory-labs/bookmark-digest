@@ -6,35 +6,9 @@ import sys
 import urllib.error
 
 from bd import state, xapi
+from bd.token import STATE_FILE, key_works, mask, pick_token  # noqa: F401
 
-STATE_FILE = "state/x.enc"
 OUT_FILE = "out/x.json"
-
-
-def mask(value: str) -> None:
-    print(f"::add-mask::{value}", flush=True)
-
-
-def pick_token(key: str, secret_token: str, path: str = STATE_FILE):
-    """Cached token first, then the secret. Returns (token, source)."""
-    if os.path.exists(path):
-        try:
-            with open(path, "rb") as f:
-                return state.decrypt(key, f.read()), "cache"
-        except state.WrongKeyError:
-            if not secret_token:
-                raise
-    if not secret_token:
-        raise RuntimeError("no cached token and X_REFRESH_TOKEN is empty")
-    return secret_token, "secret"
-
-
-def key_works(key: str) -> bool:
-    """True if the state key can encrypt and decrypt a test value."""
-    try:
-        return state.decrypt(key, state.encrypt(key, "probe")) == "probe"
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def main() -> int:
