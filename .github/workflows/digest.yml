@@ -1,6 +1,10 @@
 name: digest
 
+# Daily at 04:07 UTC: 8:07 PM Pacific in winter (PST), 9:07 PM in summer (PDT). A day
+# with no new bookmarks stops after `collect`: one small X read, no Claude, no issue.
 on:
+  schedule:
+    - cron: "7 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -16,6 +20,9 @@ jobs:
     runs-on: ubuntu-24.04
     environment: x
     timeout-minutes: 10
+    outputs:
+      has_items: ${{ steps.collect.outputs.has_items }}
+      has_pending: ${{ steps.collect.outputs.has_pending }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,14 +43,17 @@ jobs:
       - name: Restore token state
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: state/x.enc
+          path: |
+            state/x.enc
+            state/seen.enc
           key: x-state-none
           restore-keys: x-state-
       - name: Set up venv
         run: |
           python3 -m venv .venv
           .venv/bin/pip install cryptography==51.0.1
-      - name: Collect last 5 bookmarks (skip video-only)
+      - name: Collect bookmarks not digested yet (first run - newest 10)
+        id: collect
         env:
           X_CLIENT_ID: ${{ secrets.X_CLIENT_ID }}
           X_CLIENT_SECRET: ${{ secrets.X_CLIENT_SECRET }}
@@ -54,16 +64,24 @@ jobs:
         if: always() && hashFiles('state/x.enc') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: state/x.enc
+          path: |
+            state/x.enc
+            state/seen.enc
           key: x-state-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: collected
           path: out/items.json
           retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pending
+          path: out/pending.json
+          retention-days: 1
 
   fetch:
     needs: collect
+    if: needs.collect.outputs.has_items == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -86,7 +104,8 @@ jobs:
           retention-days: 1
 
   think:
-    needs: fetch
+    needs: [collect, fetch]
+    if: needs.collect.outputs.has_items == 'true'
     runs-on: ubuntu-24.04
     # The same Claude token as the build agent: one place to rotate it.
     environment: agent
@@ -123,7 +142,7 @@ jobs:
           cd work
           set +e
           claude -p "$(cat ../prompts/digest.md)" \
-            --max-turns 15 \
+            --max-turns 20 \
             --allowedTools "Read(./**),Edit(./**)" \
             --disallowedTools "Bash,WebFetch,WebSearch" \
             --output-format json > ../claude-out.json
@@ -163,7 +182,8 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [fetch, think]
+    needs: [collect, fetch, think]
+    if: needs.collect.outputs.has_items == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -186,3 +206,47 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -m bd.render in/items.json work/digest.json
+
+  # Marks this run's bookmarks seen, only once the digest is published (or when every new
+  # bookmark was a skipped video). If anything before failed, they come back next run.
+  commit-seen:
+    needs: [collect, publish]
+    if: >-
+      always() && needs.collect.result == 'success' &&
+      needs.collect.outputs.has_pending == 'true' &&
+      (needs.publish.result == 'success' || needs.collect.outputs.has_items != 'true')
+    runs-on: ubuntu-24.04
+    environment: x
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The newest entry is the one `collect` saved in this run (the latest X token).
+      - name: Restore state
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            state/x.enc
+            state/seen.enc
+          key: x-state-none
+          restore-keys: x-state-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pending
+          path: out
+      - name: Mark published bookmarks seen
+        env:
+          X_STATE_KEY: ${{ secrets.X_STATE_KEY }}
+        run: |
+          test -s state/x.enc || { echo "::error::state not restored; not saving seen ids"; exit 1; }
+          python3 -m venv .venv
+          .venv/bin/pip install cryptography==51.0.1
+          .venv/bin/python -m bd.seen commit out/pending.json
+      - name: Save state
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            state/x.enc
+            state/seen.enc
+          key: x-state-${{ github.run_id }}-${{ github.run_attempt }}-seen

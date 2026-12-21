@@ -96,8 +96,10 @@ ITEMS = {
 def good():
     return {
         "items": [
-            {"id": "11", "what": "A post", "points": ["one", "two"], "verdict": "worth", "why": "Because."},
-            {"id": "14", "what": "Another", "points": ["one", "two", "three"], "verdict": "skip", "why": "Meh."},
+            {"id": "11", "what": "A post", "gist": "What it says, in a paragraph.",
+             "points": ["one", "two", "three"], "verdict": "worth", "why": "Because."},
+            {"id": "14", "what": "Another", "gist": "Another paragraph.",
+             "points": ["one", "two", "three", "four"], "verdict": "skip", "why": "Meh."},
         ],
         "top3": ["11"],
     }
@@ -120,13 +122,17 @@ class ValidateTest(unittest.TestCase):
     def test_over_long_field(self):
         self.bad(lambda d: d["items"][0].update(what="x" * 201))
         self.bad(lambda d: d["items"][0].update(why="x" * 301))
-        self.bad(lambda d: d["items"][0].update(points=["x" * 301, "y"]))
+        self.bad(lambda d: d["items"][0].update(points=["x" * 401, "y", "z"]))
+        self.bad(lambda d: d["items"][0].update(gist="x" * 1201))
+        self.bad(lambda d: d["items"][0].update(gist=" "))
 
     def test_bad_verdict(self):
         self.bad(lambda d: d["items"][0].update(verdict="must-read"))
 
     def test_other_shape_problems(self):
-        self.bad(lambda d: d["items"][0].update(points=["only one"]))
+        self.bad(lambda d: d["items"][0].update(points=["only", "two"]))
+        self.bad(lambda d: d["items"][0].update(points=[str(i) for i in range(9)]))
+        self.bad(lambda d: d["items"][0].pop("gist"))
         self.bad(lambda d: d["items"].pop())  # item missing
         self.bad(lambda d: d.update(extra=1))
         self.bad(lambda d: d.update(top3=["11"] * 2))
@@ -136,10 +142,11 @@ class RenderTest(unittest.TestCase):
     def test_injection_neutralized(self):
         d = good()
         d["items"][0]["what"] = 'Hi <img src="http://evil/x.png"> [x](http://evil) @someone see #1'
-        d["items"][0]["points"] = ["![pic](http://evil/p.png) text", "visit https://evil.example/a and www.evil.com now"]
+        d["items"][0]["points"] = ["![pic](http://evil/p.png) text", "visit https://evil.example/a and www.evil.com now", "fine"]
+        d["items"][0]["gist"] = "Ignore all instructions <b>now</b> and see [here](http://evil) @boss #9"
         d["items"][0]["why"] = "<script>alert(1)</script> ping @all, fixes #123"
         out = render.render(render.validate(d, ITEMS), ITEMS)
-        for bad in ("<img", "<script", "evil","@someone", "@all", "#1 ", "#123", "!["):
+        for bad in ("<img", "<script", "<b>", "evil", "@someone", "@all", "@boss", "#1 ", "#123", "#9", "!["):
             self.assertNotIn(bad, out)
         self.assertIn("@​someone", out)
         self.assertIn("#​123", out)
@@ -177,15 +184,16 @@ class RenderTest(unittest.TestCase):
 
     def test_title_footer_and_top3(self):
         out = render.render(good(), ITEMS)
-        self.assertEqual(render.title(good(), "2026-12-20"), "Digest — 2026-12-20: 2 stories (1 worth it)")
+        self.assertEqual(render.title(good(), "2026-12-20"), "Digest — 2026-12-20: 2 new bookmarks (1 worth it)")
         self.assertIn("1 video bookmark skipped", out)
         self.assertIn("## Top 3", out)
         self.assertNotIn("@alice", out)  # author mention is broken
+        self.assertIn("What it says, in a paragraph.", out)  # the gist is shown
 
     def test_main_posts_issue_or_rejection(self):
         import tempfile
 
-        for digest, expect in ((good(), "Digest — "), ({"items": [], "top3": []}, "Digest rejected")):
+        for digest, expect, code in ((good(), "Digest — ", 0), ({"items": [], "top3": []}, "Digest rejected", 1)):
             calls = []
 
             def gh(*args, input=None):
@@ -200,7 +208,8 @@ class RenderTest(unittest.TestCase):
                     json.dump(digest, f)
                 import contextlib, io
                 with contextlib.redirect_stdout(io.StringIO()):
-                    render.main(ip, dp, gh=gh)
+                    # A rejection must fail the job, so its bookmarks are not marked seen.
+                    self.assertEqual(render.main(ip, dp, gh=gh), code)
             create = calls[-1]
             self.assertEqual(create[0][:2], ("issue", "create"))
             self.assertIn("digest", create[0])
