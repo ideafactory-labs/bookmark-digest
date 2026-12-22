@@ -147,14 +147,29 @@ jobs:
             --disallowedTools "Bash,WebFetch,WebSearch" \
             --output-format json > ../claude-out.json
           echo "claude exit code: $?"
+      # Second, smaller call: the spoken script. Same lock-down. If it fails, the written
+      # digest still goes out; only the podcast job is skipped.
+      - name: Write the podcast script with Claude (same restrictions)
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          cd work
+          [ -s digest.json ] || { echo "no digest.json; skipping the script"; exit 0; }
+          set +e
+          claude -p "$(cat ../prompts/podcast.md)" \
+            --max-turns 10 \
+            --allowedTools "Read(./**),Edit(./**)" \
+            --disallowedTools "Bash,WebFetch,WebSearch" \
+            --output-format json > ../claude-script-out.json
+          echo "claude exit code: $?"
       - name: Fail if the token leaked into the output
         if: always()
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
-          if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && grep -rqF -- "$CLAUDE_CODE_OAUTH_TOKEN" work claude-out.json; then
+          if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] && grep -rqF -- "$CLAUDE_CODE_OAUTH_TOKEN" work claude-out.json claude-script-out.json 2>/dev/null; then
             echo "::error::token value found in output"
-            rm -rf work claude-out.json
+            rm -rf work claude-out.json claude-script-out.json
             exit 1
           fi
       - name: Report what Claude did, and require digest.json
@@ -178,7 +193,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: thought
-          path: work/digest.json
+          path: |
+            work/digest.json
+            work/script.json
           retention-days: 1
 
   publish:
@@ -189,6 +206,8 @@ jobs:
       contents: read
       issues: write
     timeout-minutes: 5
+    outputs:
+      issue_url: ${{ steps.render.outputs.issue_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -203,9 +222,126 @@ jobs:
           name: thought
           path: work
       - name: Validate, render, open the issue
+        id: render
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -m bd.render in/items.json work/digest.json
+        run: |
+          set -o pipefail
+          python3 -m bd.render in/items.json work/digest.json | tee render.out
+          echo "issue_url=$(tail -n1 render.out)" >> "$GITHUB_OUTPUT"
+
+  # The podcast: voice the script (no secrets), keep the episode as a release, and
+  # rebuild the feed on Pages. If any of this fails, the written digest has already gone
+  # out, and the bookmarks are still marked seen: the podcast is a bonus, not the record.
+  podcast:
+    needs: [collect, publish]
+    if: needs.collect.outputs.has_items == 'true' && needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the episode's release
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: thought
+          path: work
+      - name: Validate the script and make it speakable
+        run: |
+          [ -s work/script.json ] || { echo "::error::Claude wrote no podcast script"; exit 1; }
+          mkdir -p out
+          python3 -m bd.script work/script.json work/digest.json out/script.json
+      - name: Restore the voice model
+        id: model
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: kokoro-v1.0-7d5df8ec-bca610b8
+      - name: Download the voice model (checksum-verified)
+        if: steps.model.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p models
+          base=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0
+          curl -fsSL -o models/kokoro-v1.0.onnx "$base/kokoro-v1.0.onnx"
+          curl -fsSL -o models/voices-v1.0.bin "$base/voices-v1.0.bin"
+          cd models && sha256sum -c - <<'SUMS'
+          7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5  kokoro-v1.0.onnx
+          bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d  voices-v1.0.bin
+          SUMS
+      - name: Save the voice model
+        if: steps.model.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models
+          key: kokoro-v1.0-7d5df8ec-bca610b8
+      - name: Voice the episode
+        run: |
+          command -v ffmpeg || { sudo apt-get update -q && sudo apt-get install -y -q ffmpeg; }
+          python3 -m venv .venv
+          .venv/bin/pip install kokoro-onnx==0.6.1 soundfile==0.14.0
+          .venv/bin/python -m bd.tts out/script.json work/digest.json models out
+      - name: Keep the episode as a release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          tag="ep-$(date -u +%Y-%m-%d)-${RUN_ID}"
+          python3 -m bd.feed finalize out/episode.json work/digest.json "$tag"
+          title="$(python3 -c 'import json; print(json.load(open("out/episode.json"))["title"])')"
+          gh release create "$tag" out/episode.mp3 out/episode.json \
+            --repo "$GITHUB_REPOSITORY" --title "$title" --notes "Podcast episode (audio and metadata)."
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  pages:
+    needs: [publish, podcast]
+    if: needs.podcast.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+      pages: write
+      id-token: write # GitHub Pages' own deployment login; grants nothing outside Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Fetch recent episodes and build the feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          mkdir -p dl
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=60" --jq '.[].tag_name | select(startswith("ep-"))' |
+          while read -r tag; do
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p episode.mp3 -p episode.json -D "dl/$tag"
+          done
+          python3 -m bd.feed build dl site "$BASE_URL/"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Link the episode on the digest issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_URL: ${{ needs.publish.outputs.issue_url }}
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          TAG: ${{ needs.podcast.outputs.tag }}
+        run: |
+          case "$ISSUE_URL" in https://github.com/*/issues/*) ;; *) echo "no issue url"; exit 0;; esac
+          gh issue comment "$ISSUE_URL" --body "🎧 **Listen:** [today's episode]($BASE_URL/episodes/$TAG.mp3) · all episodes: $BASE_URL/ · podcast feed for your app: \`$BASE_URL/feed.xml\`"
 
   # Marks this run's bookmarks seen, only once the digest is published (or when every new
   # bookmark was a skipped video). If anything before failed, they come back next run.

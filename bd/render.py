@@ -10,7 +10,7 @@ import sys
 VERDICTS = ("skip", "skim", "worth")
 ZWSP = "​"
 LIMITS = {"what": 200, "gist": 1200, "why": 300, "point": 400}
-POINTS = (3, 8)  # min, max key points per story
+POINTS = (3, 10)  # min, max key points per story
 
 
 class Invalid(Exception):
@@ -93,6 +93,8 @@ def render(digest: dict, items_doc: dict) -> str:
         if heading:
             lines += [f"By @{ZWSP}{clean(item['author'])}", "", clean(r["gist"]), ""]
             lines += [f"- {clean(p)}" for p in r["points"]]
+            if item.get("article_truncated"):
+                lines += ["", "_The article was very long; this covers roughly its first 10,000 words._"]
             lines += ["", f"**Verdict: {r['verdict']}** — {clean(r['why'])}", ""]
             links = []
             for label, key in (("the post", "url"), ("the article", "article_url")):

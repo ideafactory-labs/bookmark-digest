@@ -5,16 +5,15 @@ import sys
 import urllib.error
 import urllib.request
 
-MAX_CHARS = 20_000
+MAX_CHARS = 60_000  # ~10,000 words; longer articles are marked truncated
 MAX_BYTES = 5_000_000
 
 
 def extract_article(html: str):
-    """Readable text from HTML, capped at MAX_CHARS. None if nothing readable."""
+    """Readable text from HTML, uncapped. None if nothing readable."""
     import trafilatura  # imported lazily so the rest works without it
 
-    text = trafilatura.extract(html)
-    return text[:MAX_CHARS] if text else None
+    return trafilatura.extract(html) or None
 
 
 def download(url: str) -> str:
@@ -24,7 +23,7 @@ def download(url: str) -> str:
 
 
 def fetch_item(item: dict, get=download) -> dict:
-    item = dict(item, article=None, article_error=None, article_url=None)
+    item = dict(item, article=None, article_error=None, article_url=None, article_truncated=False)
     if not item.get("links"):
         item["article_error"] = "no external link"
         return item
@@ -33,7 +32,8 @@ def fetch_item(item: dict, get=download) -> dict:
     try:
         text = extract_article(get(url))
         if text:
-            item["article"] = text
+            item["article"] = text[:MAX_CHARS]
+            item["article_truncated"] = len(text) > MAX_CHARS
         else:
             item["article_error"] = "no readable text"
     except urllib.error.HTTPError as e:
@@ -57,7 +57,7 @@ def main(src="in/items.json", dst="out/items.json") -> int:
     with open(dst, "w") as f:
         json.dump(data, f, indent=2)
     for i in data["items"]:
-        print(i["id"], "ok" if i["article"] else i["article_error"])
+        print(i["id"], ("ok (truncated)" if i["article_truncated"] else "ok") if i["article"] else i["article_error"])
     return 0
 
 
