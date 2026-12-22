@@ -9,7 +9,8 @@ import sys
 
 VERDICTS = ("skip", "skim", "worth")
 ZWSP = "​"
-LIMITS = {"what": 200, "why": 300, "point": 300}
+LIMITS = {"what": 200, "gist": 1200, "why": 300, "point": 400}
+POINTS = (3, 8)  # min, max key points per story
 
 
 class Invalid(Exception):
@@ -26,19 +27,20 @@ def validate(digest, items_doc: dict) -> dict:
         raise Invalid("items must be a list no longer than items.json")
     seen = []
     for r in rows:
-        if not isinstance(r, dict) or set(r) != {"id", "what", "points", "verdict", "why"}:
-            raise Invalid("each item needs exactly: id, what, points, verdict, why")
+        if not isinstance(r, dict) or set(r) != {"id", "what", "gist", "points", "verdict", "why"}:
+            raise Invalid("each item needs exactly: id, what, gist, points, verdict, why")
         if r["id"] not in ids:
             raise Invalid("an item id is not in items.json")
         if r["id"] in seen:
             raise Invalid("duplicate item id")
         seen.append(r["id"])
-        for k, lim in (("what", LIMITS["what"]), ("why", LIMITS["why"])):
+        for k in ("what", "gist", "why"):
+            lim = LIMITS[k]
             if not isinstance(r[k], str) or not r[k].strip() or len(r[k]) > lim:
                 raise Invalid(f"item field '{k}' must be a non-empty string of at most {lim} characters")
         pts = r["points"]
-        if not isinstance(pts, list) or not 2 <= len(pts) <= 4:
-            raise Invalid("item 'points' must be a list of 2 to 4 strings")
+        if not isinstance(pts, list) or not POINTS[0] <= len(pts) <= POINTS[1]:
+            raise Invalid(f"item 'points' must be a list of {POINTS[0]} to {POINTS[1]} strings")
         if any(not isinstance(p, str) or not p.strip() or len(p) > LIMITS["point"] for p in pts):
             raise Invalid(f"each point must be a non-empty string of at most {LIMITS['point']} characters")
         if r["verdict"] not in VERDICTS:
@@ -77,7 +79,8 @@ def safe_url(url):
 
 def title(digest: dict, today: str) -> str:
     worth = sum(1 for r in digest["items"] if r["verdict"] == "worth")
-    return f"Digest — {today}: {len(digest['items'])} stories ({worth} worth it)"
+    n = len(digest["items"])
+    return f"Digest — {today}: {n} new bookmark{'s' if n != 1 else ''} ({worth} worth it)"
 
 
 def render(digest: dict, items_doc: dict) -> str:
@@ -88,7 +91,7 @@ def render(digest: dict, items_doc: dict) -> str:
         item, r = by_id[i], rows[i]
         lines = [f"### {clean(r['what'])}" if heading else f"- {clean(r['what'])}"]
         if heading:
-            lines += [f"By @{ZWSP}{clean(item['author'])}", ""]
+            lines += [f"By @{ZWSP}{clean(item['author'])}", "", clean(r["gist"]), ""]
             lines += [f"- {clean(p)}" for p in r["points"]]
             lines += ["", f"**Verdict: {r['verdict']}** — {clean(r['why'])}", ""]
             links = []
@@ -106,7 +109,7 @@ def render(digest: dict, items_doc: dict) -> str:
     out += ["", "## Stories", ""]
     out += [story(i["id"]) for i in items_doc["items"]]
     n = items_doc.get("skipped_videos", 0)
-    out += ["---", f"{n} video bookmark{'s' if n != 1 else ''} skipped (no YouTube or voice yet)."]
+    out += ["---", f"{n} video bookmark{'s' if n != 1 else ''} skipped (videos come in a later step)."]
     return "\n".join(out) + "\n"
 
 
@@ -129,12 +132,16 @@ def main(items_path="work/items.json", digest_path="work/digest.json", gh=_gh) -
     except (Invalid, OSError, ValueError) as e:
         reason = str(e) if isinstance(e, Invalid) else f"digest.json unreadable ({type(e).__name__})"
         t, body = f"Digest rejected — {today}", reject_body(reason)
+        rejected = True
+    else:
+        rejected = False
     try:
         gh("label", "create", "digest", "--description", "Bookmark digest", "--force")
     except subprocess.CalledProcessError:
         pass  # label may already exist; issue create below reports real failures
     print(gh("issue", "create", "--title", t, "--label", "digest", "--body-file", "-", input=body).strip())
-    return 0
+    # Non-zero on rejection: the bookmarks are then not marked seen and come back next run.
+    return 1 if rejected else 0
 
 
 if __name__ == "__main__":

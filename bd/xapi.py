@@ -50,8 +50,12 @@ def me(access_token: str) -> dict:
     return _get(ME_URL, access_token)["data"]
 
 
-def bookmarks(access_token: str, user_id: str, max_results: int = 5) -> dict:
-    q = urllib.parse.urlencode({"max_results": max_results, **BOOKMARK_PARAMS})
+def bookmarks(access_token: str, user_id: str, max_results: int = 5,
+              pagination_token: str = "") -> dict:
+    params = {"max_results": max_results, **BOOKMARK_PARAMS}
+    if pagination_token:
+        params["pagination_token"] = pagination_token
+    q = urllib.parse.urlencode(params)
     return _get(BOOKMARKS_URL.format(id=user_id) + "?" + q, access_token)
 
 
