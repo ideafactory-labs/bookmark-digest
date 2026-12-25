@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: "7 4 * * *"
   workflow_dispatch:
+    inputs:
+      only_ids:
+        description: "Redo specific posts: post ids or links, comma-separated (empty = new bookmarks). Nothing is marked seen."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -62,6 +67,7 @@ jobs:
       - name: Collect bookmarks not digested yet (first run - newest 10)
         id: collect
         env:
+          ONLY_IDS: ${{ inputs.only_ids }}
           X_CLIENT_ID: ${{ secrets.X_CLIENT_ID }}
           X_CLIENT_SECRET: ${{ secrets.X_CLIENT_SECRET }}
           X_REFRESH_TOKEN: ${{ secrets.X_REFRESH_TOKEN }}
@@ -102,10 +108,11 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install trafilatura==2.4.0
           .venv/bin/python -m bd.article in/items.json out/items.json
+      # items.json plus images/ (the posts' pictures, for Claude to read)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fetched
-          path: out/items.json
+          path: out/
           retention-days: 1
 
   think:
