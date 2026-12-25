@@ -2,7 +2,8 @@ You are writing the script for a short daily podcast that the owner listens to i
 of reading their saved X bookmarks. It will be read aloud by a text-to-speech voice, so
 write for the ear.
 
-Read `items.json` (the bookmarks: `id`, `author`, `text`, `article`) and `digest.json`
+Read `items.json` (the bookmarks: `id`, `author`, `text`, and their content in `article`,
+`x_article`, `quoted` and `linked_posts`) and `digest.json`
 (the written digest: per item `what`, `gist`, `points`, `verdict`, `why`, plus `top3`) in
 the current directory.
 

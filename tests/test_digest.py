@@ -28,11 +28,12 @@ class ItemsTest(unittest.TestCase):
         self.doc = items.build_items(load("bookmarks_digest.json"))
 
     def test_video_only_skipped_and_counted(self):
-        self.assertEqual([i["id"] for i in self.doc["items"]], ["11", "14", "15"])
-        self.assertEqual(self.doc["skipped_videos"], 2)  # youtube-only and native-video-only
+        # 12 is YouTube-only: skipped. 13 has a video but also a long post: kept.
+        self.assertEqual([i["id"] for i in self.doc["items"]], ["11", "13", "14", "15"])
+        self.assertEqual(self.doc["skipped_videos"], 1)
 
     def test_video_with_article_kept_and_youtube_not_a_link(self):
-        i = self.doc["items"][1]
+        i = next(i for i in self.doc["items"] if i["id"] == "14")
         self.assertEqual(i["links"], ["https://blog.example.org/a"])
 
     def test_item_shape(self):
@@ -41,7 +42,8 @@ class ItemsTest(unittest.TestCase):
             i,
             {"id": "11", "author": "alice", "created_at": "2026-12-01T10:00:00Z",
              "text": "great read https://t.co/a", "url": "https://x.com/alice/status/11",
-             "links": ["https://example.com/post"]},
+             "links": ["https://example.com/post"], "images": [], "quoted": None,
+             "linked_ids": [], "has_x_article": False, "x_article": None},
         )
 
     def test_note_tweet_text_preferred(self):

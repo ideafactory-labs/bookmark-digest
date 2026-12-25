@@ -8,6 +8,7 @@ import urllib.request
 TOKEN_URL = "https://api.x.com/2/oauth2/token"
 ME_URL = "https://api.x.com/2/users/me"
 BOOKMARKS_URL = "https://api.x.com/2/users/{id}/bookmarks"
+TWEETS_URL = "https://api.x.com/2/tweets"
 
 BOOKMARK_PARAMS = {
     "tweet.fields": "created_at,author_id,conversation_id,note_tweet,entities,attachments,referenced_tweets",
@@ -98,3 +99,43 @@ def shape(data: dict) -> list:
             }
         )
     return out
+
+
+def lookup(access_token: str, ids: list) -> dict:
+    """Look up posts by id (at most 100), asking also for X Article content. If X
+    rejects the `article` field (HTTP 400), retry without it rather than fail."""
+    ids = [i for i in ids if str(i).isdigit()][:100]
+    if not ids:
+        return {"data": [], "includes": {}}
+    base = dict(BOOKMARK_PARAMS, ids=",".join(ids))
+    try:
+        params = dict(base, **{"tweet.fields": base["tweet.fields"] + ",article"})
+        return _get(TWEETS_URL + "?" + urllib.parse.urlencode(params), access_token)
+    except urllib.error.HTTPError as e:
+        if e.code != 400:
+            raise
+        return _get(TWEETS_URL + "?" + urllib.parse.urlencode(base), access_token)
+
+
+def article_text(tweet: dict) -> str:
+    """Best text from a post's `article` field. Its exact shape is not documented to
+    us, so take the title plus the longest string found anywhere inside it."""
+    art = tweet.get("article")
+    if not isinstance(art, dict):
+        return ""
+    strings = []
+
+    def walk(v):
+        if isinstance(v, str):
+            strings.append(v)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    walk({k: v for k, v in art.items() if k != "title"})
+    body = max(strings, key=len) if strings else ""
+    title = art.get("title") if isinstance(art.get("title"), str) else ""
+    return "\n\n".join(x for x in (title, body) if x).strip()
+
