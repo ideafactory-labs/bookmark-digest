@@ -63,8 +63,15 @@ class ArticleTest(unittest.TestCase):
 
     @unittest.skipIf(trafilatura is None, "trafilatura not installed (pip install -r requirements.txt)")
     def test_cap(self):
-        html = "<html><body><article>" + "<p>" + ("word " * 200 + "</p>") * 200 + "</article></body></html>"
-        self.assertLessEqual(len(article.extract_article(html)), 20_000)
+        paras = "".join(f"<p>Paragraph {n}: " + " ".join(f"w{n}x{k}" for k in range(120)) + ".</p>"
+                        for n in range(120))
+        html = "<html><body><article>" + paras + "</article></body></html>"
+        item = article.fetch_item({"id": "1", "links": ["https://example.com/long"]}, lambda url: html)
+        self.assertEqual(len(item["article"]), article.MAX_CHARS)
+        self.assertTrue(item["article_truncated"])
+        short = article.fetch_item({"id": "2", "links": ["https://example.com/s"]},
+                                   lambda url: "<html><body><article><p>" + "word " * 80 + "</p></article></body></html>")
+        self.assertFalse(short["article_truncated"])
 
     def test_failures_keep_reason(self):
         item = {"id": "1", "links": ["https://x.example/a"]}
@@ -131,7 +138,7 @@ class ValidateTest(unittest.TestCase):
 
     def test_other_shape_problems(self):
         self.bad(lambda d: d["items"][0].update(points=["only", "two"]))
-        self.bad(lambda d: d["items"][0].update(points=[str(i) for i in range(9)]))
+        self.bad(lambda d: d["items"][0].update(points=[str(i) for i in range(11)]))
         self.bad(lambda d: d["items"][0].pop("gist"))
         self.bad(lambda d: d["items"].pop())  # item missing
         self.bad(lambda d: d.update(extra=1))
