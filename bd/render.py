@@ -119,11 +119,25 @@ def reject_body(reason: str) -> str:
     return f"The digest was rejected by the schema check.\n\n**Reason:** {reason}\n\nNothing from the model was published."
 
 
+def owner(path=".factory/agent.json") -> str:
+    """The repo owner's GitHub login, from the factory's agent config. Only this login is
+    ever @mentioned or assigned: GitHub always emails the assignee and anyone mentioned,
+    whether or not they watch the repository, which is how the digest reaches the inbox."""
+    try:
+        with open(path) as f:
+            login = json.load(f).get("approver", "")
+    except (OSError, ValueError):
+        return ""
+    return login if re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", login or "") else ""
+
+
 def _gh(*args, input=None):
     return subprocess.run(["gh", *args], check=True, text=True, input=input, capture_output=True).stdout
 
 
-def main(items_path="work/items.json", digest_path="work/digest.json", gh=_gh) -> int:
+def main(items_path="work/items.json", digest_path="work/digest.json", gh=_gh,
+         login=None) -> int:
+    login = owner() if login is None else login
     with open(items_path) as f:
         items_doc = json.load(f)
     today = datetime.date.today().isoformat()
@@ -141,7 +155,15 @@ def main(items_path="work/items.json", digest_path="work/digest.json", gh=_gh) -
         gh("label", "create", "digest", "--description", "Bookmark digest", "--force")
     except subprocess.CalledProcessError:
         pass  # label may already exist; issue create below reports real failures
-    print(gh("issue", "create", "--title", t, "--label", "digest", "--body-file", "-", input=body).strip())
+    if login:
+        # Added here, never taken from Claude's text (where @mentions are disarmed).
+        body = f"@{login} your digest is ready.\n\n" + body
+    args = ["issue", "create", "--title", t, "--label", "digest", "--body-file", "-"]
+    try:
+        url = gh(*args, *(["--assignee", login] if login else []), input=body)
+    except subprocess.CalledProcessError:
+        url = gh(*args, input=body)  # never lose a digest over an assignment problem
+    print(url.strip())
     # Non-zero on rejection: the bookmarks are then not marked seen and come back next run.
     return 1 if rejected else 0
 

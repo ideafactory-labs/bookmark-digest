@@ -228,3 +228,49 @@ class RenderTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NotifyOwner(unittest.TestCase):
+    """GitHub emails the assignee and anyone @mentioned even if they don't watch the repo."""
+
+    def run_main(self, gh, login):
+        import contextlib, io, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            ip, dp = os.path.join(d, "items.json"), os.path.join(d, "digest.json")
+            with open(ip, "w") as f:
+                json.dump(ITEMS, f)
+            with open(dp, "w") as f:
+                json.dump(good(), f)
+            with contextlib.redirect_stdout(io.StringIO()):
+                return render.main(ip, dp, gh=gh, login=login)
+
+    def test_owner_is_assigned_and_mentioned(self):
+        calls = []
+        self.assertEqual(self.run_main(lambda *a, input=None: calls.append((a, input)) or "u\n", "krmayankk"), 0)
+        args, body = calls[-1]
+        self.assertEqual(args[args.index("--assignee") + 1], "krmayankk")
+        self.assertTrue(body.startswith("@krmayankk your digest is ready."))
+        self.assertNotIn("@alice", body)  # other mentions stay disarmed
+
+    def test_assignment_failure_still_posts_the_digest(self):
+        import subprocess
+        calls = []
+
+        def gh(*a, input=None):
+            calls.append(a)
+            if "--assignee" in a:
+                raise subprocess.CalledProcessError(1, "gh")
+            return "u\n"
+        self.assertEqual(self.run_main(gh, "krmayankk"), 0)
+        self.assertEqual(calls[-1][:2], ("issue", "create"))
+        self.assertNotIn("--assignee", calls[-1])
+
+    def test_owner_comes_from_the_factory_config_and_is_validated(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "agent.json")
+            for login, want in (("krmayankk", "krmayankk"), ("bad name; rm", ""), ("", "")):
+                with open(p, "w") as f:
+                    json.dump({"approver": login}, f)
+                self.assertEqual(render.owner(p), want)
+            self.assertEqual(render.owner(os.path.join(d, "missing.json")), "")
